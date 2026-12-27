@@ -1,0 +1,79 @@
+name: Central CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  static-gates:
+    name: actionlint + zizmor + sync checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint 1.7.12 (pinned)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" --version | head -n 1
+
+      - name: actionlint on all workflows
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml templates/*.yml
+
+      - name: zizmor 1.33.1 (zero fixable findings gate)
+        run: |
+          set -euo pipefail
+          if command -v uvx >/dev/null 2>&1; then
+            uvx "zizmor==1.33.1" --no-online-audits .github/workflows/
+          else
+            python3 -m pip install --quiet "zizmor==1.33.1"
+            zizmor --no-online-audits .github/workflows/
+          fi
+
+      - name: Sync-check (embedded agent template == canonical file)
+        run: |
+          set -euo pipefail
+          awk '
+            /^          cat > \.opencode\/agent\/pr-review-bot\.md <<.PR_REVIEW_BOT_AGENT_EOF.$/ { started = 1; next }
+            started && /^          PR_REVIEW_BOT_AGENT_EOF$/ { exit }
+            started { print }
+          ' .github/workflows/pr-review.yml | sed -e 's/^          //' > "$RUNNER_TEMP/embedded-agent.md"
+          cmp "$RUNNER_TEMP/embedded-agent.md" .opencode/agent/pr-review-bot.md
+          echo "embedded agent template matches .opencode/agent/pr-review-bot.md byte-for-byte"
+
+      - name: Onboarding script syntax check
+        run: bash -n .github/scripts/onboard-pr-review.sh
+
+      - name: Review guides sanity (EN + zh-CN present)
+        run: |
+          set -euo pipefail
+          test -s docs/review-guide.en.md
+          test -s docs/review-guide.zh-CN.md
+          grep -q "PR Review" docs/review-guide.en.md
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          zh = pathlib.Path("docs/review-guide.zh-CN.md").read_text(encoding="utf-8")
+          if not any("\u4e00" <= ch <= "\u9fff" for ch in zh):
+              sys.exit("docs/review-guide.zh-CN.md carries no Chinese text")
+          en = pathlib.Path("docs/review-guide.en.md").read_text(encoding="utf-8")
+          if any("\u4e00" <= ch <= "\u9fff" for ch in en):
+              sys.exit("docs/review-guide.en.md must be English-only")
+          print("guides sanity: ok")
+          PY
