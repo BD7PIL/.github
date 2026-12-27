@@ -155,7 +155,7 @@ RULESET_BODY="$(jq -n '
   {name: "pr-first-main-protection",
    target: "branch",
    enforcement: "active",
-   conditions: [{ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}}],
+   conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
    bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}],
    rules: [
      {type: "deletion"},
