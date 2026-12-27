@@ -124,6 +124,9 @@ jobs:
             fi
             head_sha="$resolved"
           fi
+          if [ "$manual" = "true" ]; then
+            echo "::notice::Manual review requested by $ACTOR for PR #$pr_number."
+          fi
 
           # 2. fork PR / missing secret: transparent skip, never a failure
           if [ -z "$DEEPSEEK_API_KEY" ]; then
@@ -708,6 +711,12 @@ jobs:
             exit 1
           fi
           cat "$RUNNER_TEMP/review.raw" > "$RUNNER_TEMP/review.jsonl"
+          # sandbox audit trail: the tool inventory the agent actually used
+          tools_used="$(jq -r "select(.part.type == \"tool\") | .part.tool" "$RUNNER_TEMP/review.jsonl" 2>/dev/null | sort -u | tr "\n" "," )"
+          {
+            echo "- Agent tools used: \`${tools_used:-none}\`"
+            echo "- Allowed set: \`read\`, \`grep\`, \`glob\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post review comment
         if: needs.gate.outputs.cap_reached != 'true' && steps.sens.outputs.skip != 'true' && steps.drift.outputs.drifted != 'true' && steps.runreview.outcome == 'success'
