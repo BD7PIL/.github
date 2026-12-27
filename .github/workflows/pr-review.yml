@@ -88,6 +88,7 @@ jobs:
           pr_number=""
           head_sha=""
           manual=false
+          cap_reached=false
 
           # 1. event shape
           case "$EVENT_NAME" in
