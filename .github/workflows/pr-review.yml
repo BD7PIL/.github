@@ -586,11 +586,8 @@ jobs:
               || rm -f ".review-context/linked/$n.json"
           done < "$RUNNER_TEMP/linked-refs.txt"
 
-          oldIFS="$IFS"
-          IFS=','
-          set -- $CFG_GUIDANCE_PATHS
-          IFS="$oldIFS"
-          for gp in "$@"; do
+          IFS=',' read -r -a guidance_arr <<< "$CFG_GUIDANCE_PATHS"
+          for gp in "${guidance_arr[@]}"; do
             gp="$(printf '%s' "$gp" | tr -d '[:space:]')"
             [ -n "$gp" ] || continue
             case "$gp" in ..*|*/..*|/*) continue ;; esac
@@ -757,10 +754,9 @@ jobs:
           ')"
 
           final_line="$(printf '%s\n' "$msg" | awk 'NF { line = $0 } END { print line }')"
-          case "$final_line" in
-            '<!-- pr-review-bot '{*}' -->') ;;
-            *) fail_class "config" "review output does not end with a well-formed pr-review-bot marker" ;;
-          esac
+          if ! printf '%s' "$final_line" | grep -Eq '^<!-- pr-review-bot \{.*\} -->$'; then
+            fail_class "config" "review output does not end with a well-formed pr-review-bot marker"
+          fi
           meta_json="${final_line#<!-- pr-review-bot }"
           meta_json="${meta_json% -->}"
           marker_head="$(printf '%s' "$meta_json" | jq -r '.head // ""')"
