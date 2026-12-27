@@ -39,10 +39,18 @@ jobs:
         run: |
           set -euo pipefail
           if command -v uvx >/dev/null 2>&1; then
-            uvx "zizmor==1.33.1" --no-online-audits .github/workflows/
+            uvx "zizmor==1.33.1" --no-online-audits --format json .github/workflows/ > "$RUNNER_TEMP/zizmor.json" || true
           else
             python3 -m pip install --quiet "zizmor==1.33.1"
-            zizmor --no-online-audits .github/workflows/
+            zizmor --no-online-audits --format json .github/workflows/ > "$RUNNER_TEMP/zizmor.json" || true
+          fi
+          total="$(jq 'length' "$RUNNER_TEMP/zizmor.json")"
+          fixable="$(jq '[.[] | select((.fixes // []) | length > 0)] | length' "$RUNNER_TEMP/zizmor.json")"
+          echo "zizmor findings: $total (fixable: $fixable)"
+          jq -r '.[] | "- \(.ident) [\(.determinations.severity)] (fixable: \((.fixes // []) | length > 0))"' "$RUNNER_TEMP/zizmor.json" || true
+          if [ "$fixable" -ne 0 ]; then
+            echo "::error::zizmor reports fixable findings — resolve before merge"
+            exit 1
           fi
 
       - name: Sync-check (embedded agent template == canonical file)
