@@ -224,56 +224,35 @@ def run_lanes_step(
         pages_file.write_text(json.dumps(pages), encoding="utf-8")
 
         args_log = td_path / "gh_args.txt"
-        jq_exe = find_tool("jq").replace("\\", "/")
         pages_posix = str(pages_file).replace("\\", "/")
         args_posix = str(args_log).replace("\\", "/")
         # Verify `--method GET` and `-f per_page=100` and `--paginate --slurp` are passed!
-        if os.name == "nt":
-            # On Windows Git Bash, create a small wrapper invoking jq directly
-            mock_gh = mock_bin / "gh"
-            mock_gh.write_text(
-                "#!/usr/bin/env bash\n"
-                f'printf "%s\\n" "$*" > "{args_posix}"\n'
-                'if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "GET" ]; then\n'
-                "  shift 3\n"
-                "else\n"
-                '  echo "MOCK_GH_ERROR: expected --method GET, got: $*" >&2\n'
-                "  exit 42\n"
-                "fi\n"
-                'has_per_page=0; has_paginate=0; has_slurp=0\n'
-                'for a in "$@"; do\n'
-                '  [ "$a" = "per_page=100" ] && has_per_page=1\n'
-                '  [ "$a" = "--paginate" ] && has_paginate=1\n'
-                '  [ "$a" = "--slurp" ] && has_paginate_slurp=1\n'
-                '  [ "$a" = "--slurp" ] && has_slurp=1\n'
-                "done\n"
-                'if [ "$has_per_page" -ne 1 ] || [ "$has_paginate" -ne 1 ] || [ "$has_slurp" -ne 1 ]; then\n'
-                '  echo "MOCK_GH_ERROR: missing pagination flags in: $*" >&2\n'
-                "  exit 43\n"
-                "fi\n"
-                f'cat "{pages_posix}"\n',
-                encoding="utf-8",
-                newline="\n",
-            )
-        else:
-            mock_gh = mock_bin / "gh"
-            mock_gh.write_text(
-                "#!/usr/bin/env bash\n"
-                f'printf "%s\\n" "$*" > "{args_posix}"\n'
-                'if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "GET" ]; then\n'
-                "  shift 3\n"
-                "else\n"
-                '  echo "MOCK_GH_ERROR: expected --method GET, got: $*" >&2\n'
-                "  exit 42\n"
-                "fi\n"
-                'case " $* " in *" -f per_page=100 "*" --paginate "*" --slurp "*) ;;\n'
-                '  *) echo "MOCK_GH_ERROR: missing pagination flags: $*" >&2; exit 43 ;;\n'
-                "esac\n"
-                f'cat "{pages_posix}"\n',
-                encoding="utf-8",
-                newline="\n",
-            )
-        os.chmod(mock_gh, 0o755)
+        mock_gh = mock_bin / "gh"
+        mock_gh.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" > "{args_posix}"\n'
+            'if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "GET" ]; then\n'
+            "  shift 3\n"
+            "else\n"
+            '  echo "MOCK_GH_ERROR: expected --method GET, got: $*" >&2\n'
+            "  exit 42\n"
+            "fi\n"
+            'has_per_page=0; has_paginate=0; has_slurp=0\n'
+            'for a in "$@"; do\n'
+            '  [ "$a" = "per_page=100" ] && has_per_page=1\n'
+            '  [ "$a" = "--paginate" ] && has_paginate=1\n'
+            '  [ "$a" = "--slurp" ] && has_slurp=1\n'
+            "done\n"
+            'if [ "$has_per_page" -ne 1 ] || [ "$has_paginate" -ne 1 ] || [ "$has_slurp" -ne 1 ]; then\n'
+            '  echo "MOCK_GH_ERROR: missing pagination flags in: $*" >&2\n'
+            "  exit 43\n"
+            "fi\n"
+            f'cat "{pages_posix}"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        if os.name != "nt":
+            os.chmod(mock_gh, 0o755)
 
         github_output = runner_temp / "github_output"
         github_output.write_text("", encoding="utf-8")
