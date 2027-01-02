@@ -3,8 +3,9 @@
 #
 # Usage:
 #   onboard-pr-review.sh --repo BD7PIL/<name> [--language en|zh-CN]
-#                        [--daily-cap N] [--skip-ruleset] [--skip-settings]
-#                        [--dry-run]
+#                        [--daily-cap N] [--ref <40-char-sha>]
+#                        [--allow-branch-ref] [--skip-ruleset]
+#                        [--skip-settings] [--dry-run]
 #
 # Idempotent: safe to re-run; completed steps are detected and skipped.
 # Applies, in order:
@@ -29,6 +30,8 @@ set -euo pipefail
 REPO=""
 LANGUAGE_OPT=""
 DAILY_CAP_OPT=""
+REF_OPT=""
+ALLOW_BRANCH_REF=false
 SKIP_RULESET=false
 SKIP_SETTINGS=false
 DRY_RUN=false
@@ -45,7 +48,7 @@ SUMMARY=""
 record() { SUMMARY+="  $1"$'\n'; }
 
 usage() {
-  sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
@@ -55,6 +58,8 @@ while [ $# -gt 0 ]; do
     --repo) REPO="${2:-}"; shift 2 ;;
     --language) LANGUAGE_OPT="${2:-}"; shift 2 ;;
     --daily-cap) DAILY_CAP_OPT="${2:-}"; shift 2 ;;
+    --ref) REF_OPT="${2:-}"; shift 2 ;;
+    --allow-branch-ref) ALLOW_BRANCH_REF=true; shift ;;
     --skip-ruleset) SKIP_RULESET=true; shift ;;
     --skip-settings) SKIP_SETTINGS=true; shift ;;
     --dry-run) DRY_RUN=true; shift ;;
@@ -67,6 +72,21 @@ done
 [ -z "$LANGUAGE_OPT" ] || case "$LANGUAGE_OPT" in en|zh-CN) ;; *) fail "--language must be en or zh-CN" ;; esac
 [ -z "$DAILY_CAP_OPT" ] || case "$DAILY_CAP_OPT" in ''|*[!0-9]*) fail "--daily-cap must be an integer" ;; esac
 [ -f "$CALLER_SRC" ] || fail "caller template not found: $CALLER_SRC (run from a BD7PIL/.github checkout)"
+
+CALLER_TMP="$TMPDIR_LOCAL/caller-pr-review.yml"
+if [ -n "$REF_OPT" ]; then
+  if [ "$ALLOW_BRANCH_REF" = "false" ]; then
+    printf '%s' "$REF_OPT" | grep -Eq '^[0-9a-f]{40}$' || fail "--ref must be a 40-char lowercase hex SHA (or pass --allow-branch-ref)"
+  else
+    printf '%s' "$REF_OPT" | grep -Eq '^[A-Za-z0-9._/-]+$' || fail "--ref contains invalid characters"
+  fi
+  TARGET_REF="$REF_OPT"
+else
+  TARGET_REF="$(tr -d '\r' < "$CALLER_SRC" | sed -nE 's|^[[:space:]]*uses:[[:space:]]*BD7PIL/\.github/\.github/workflows/pr-review\.yml@([0-9a-f]{40})([[:space:]].*)?$|\1|p' | head -n 1)"
+  [ -n "$TARGET_REF" ] || fail "caller template $CALLER_SRC is not pinned to a 40-char SHA (pass --ref <sha> to override)"
+fi
+sed -E "s|(uses:[[:space:]]*BD7PIL/\.github/\.github/workflows/pr-review\.yml)@[^[:space:]]+.*|\1@${TARGET_REF} # BD7PIL/.github main|" \
+  "$CALLER_SRC" | tr -d '\r' > "$CALLER_TMP"
 
 command -v gh >/dev/null 2>&1 || fail "gh CLI not found"
 command -v jq >/dev/null 2>&1 || fail "jq not found"
@@ -111,13 +131,13 @@ put_file() { # $1=path  $2=source-file  $3=commit-message
 }
 
 echo "== caller workflow + review config =="
-put_file ".github/workflows/pr-review.yml" "$CALLER_SRC" "chore: sync PR review caller workflow from BD7PIL/.github"
+put_file ".github/workflows/pr-review.yml" "$CALLER_TMP" "chore: sync PR review caller workflow from BD7PIL/.github@${TARGET_REF:0:7}"
 
 CFG="$TMPDIR_LOCAL/review-bot.yml"
 if [ -f "$DEFAULTS_SRC" ]; then
   cp "$DEFAULTS_SRC" "$CFG"
 else
-  printf 'language: en\ndaily_cap: 15\nhygiene_lane: on\nhygiene_severity_floor: high\nskip_dependabot: false\nguidance_paths: AGENTS.md\nmodel: deepseek/deepseek-flash\ntimeout_minutes: 25\n' > "$CFG"
+  printf 'language: en\ndaily_cap: 15\nhygiene_lane: on\nhygiene_severity_floor: high\nsecurity_lane: review\npolicy_lane: review\nskip_dependabot: false\nguidance_paths: AGENTS.md\nmodel: deepseek/deepseek-flash\ntimeout_minutes: 25\n' > "$CFG"
 fi
 CFG_LANG="$LANGUAGE_OPT"
 if [ -z "$CFG_LANG" ]; then
@@ -238,9 +258,11 @@ else
     else
       record "skip [2/9]: Dependabot alerts not API-accessible; web: Settings -> Code security and analysis"
     fi
-    gh api -X PUT "repos/$REPO/automated-security-fixes" >/dev/null 2>&1 \
-      && record "ok [2/9]: automated security fixes enabled" \
-      || record "skip [2/9]: automated security fixes not API-accessible"
+    if gh api -X PUT "repos/$REPO/automated-security-fixes" >/dev/null 2>&1; then
+      record "ok [2/9]: automated security fixes enabled"
+    else
+      record "skip [2/9]: automated security fixes not API-accessible"
+    fi
   fi
   DEPENDABOT_CFG="$TMPDIR_LOCAL/dependabot.yml"
   printf 'version: 2\nupdates:\n  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n' > "$DEPENDABOT_CFG"

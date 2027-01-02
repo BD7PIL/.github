@@ -11,6 +11,8 @@ language: en
 daily_cap: 15
 hygiene_lane: on
 hygiene_severity_floor: high
+security_lane: review
+policy_lane: review
 skip_dependabot: false
 guidance_paths: AGENTS.md
 model: deepseek/deepseek-flash

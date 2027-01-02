@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   static-gates:
-    name: actionlint + zizmor + sync checks
+    name: actionlint + zizmor + sync checks + unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -22,6 +22,32 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify .gitattributes and LF line endings
+        run: |
+          set -euo pipefail
+          grep -qxF '* text=auto eol=lf' .gitattributes
+          python3 - <<'PY_CHECK_LF_EOF'
+          import pathlib, sys
+          files = [
+              ".opencode/agent/pr-review-bot.md",
+              ".opencode/agent/pr-review-security.md",
+              ".github/scripts/policy-audit.py",
+              ".github/scripts/test-lane-routing.py",
+              ".github/scripts/onboard-pr-review.sh",
+              ".github/workflows/pr-review.yml",
+              ".github/workflows/ci.yml",
+              "templates/caller-pr-review.yml",
+          ]
+          bad = []
+          for f in files:
+              data = pathlib.Path(f).read_bytes()
+              if b"\r" in data:
+                  bad.append(f)
+          if bad:
+              sys.exit(f"CRLF detected in canonical files: {', '.join(bad)}")
+          print(f"LF check passed for {len(files)} canonical files")
+          PY_CHECK_LF_EOF
+
       - name: Install actionlint 1.7.12 (pinned)
         run: |
           set -euo pipefail
@@ -30,9 +56,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" --version | head -n 1
 
-      - name: actionlint on all workflows
+      - name: actionlint on all workflows (with shellcheck)
         run: |
           set -euo pipefail
+          command -v shellcheck >/dev/null 2>&1 || { echo "::error::shellcheck missing on runner"; exit 1; }
+          shellcheck --version | head -n 2
           "$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml templates/*.yml
 
       - name: zizmor 1.33.1 (zero fixable findings gate)
@@ -53,19 +81,94 @@ jobs:
             exit 1
           fi
 
-      - name: Sync-check (embedded agent template == canonical file)
+      - name: Triple byte-for-byte sync-check & caller template SHA pin
+        shell: bash
         run: |
           set -euo pipefail
-          awk '
-            /^          cat > \.opencode\/agent\/pr-review-bot\.md <<.PR_REVIEW_BOT_AGENT_EOF.$/ { started = 1; next }
-            started && /^          PR_REVIEW_BOT_AGENT_EOF$/ { exit }
-            started { print }
-          ' .github/workflows/pr-review.yml | sed -e 's/^          //' > "$RUNNER_TEMP/embedded-agent.md"
-          cmp "$RUNNER_TEMP/embedded-agent.md" .opencode/agent/pr-review-bot.md
-          echo "embedded agent template matches .opencode/agent/pr-review-bot.md byte-for-byte"
+          extract_and_cmp() {
+            local anchor="$1" delim="$2" target="$3" out="$4"
+            local end_line
+            end_line="$(printf '%*s%s' 10 '' "$delim")"
+            awk -v start_line="$anchor" -v end_line="$end_line" '
+              $0 == start_line { started = 1; next }
+              started && $0 == end_line { exit }
+              started { print }
+            ' .github/workflows/pr-review.yml | sed -e "s/^          //" > "$out"
+            test -s "$out" || { echo "::error::failed to extract ${delim}"; exit 1; }
+            cmp "$out" "$target"
+            echo "sync ok: ${delim} == ${target}"
+          }
+          extract_and_cmp \
+            "          cat > .opencode/agent/pr-review-bot.md <<'PR_REVIEW_BOT_AGENT_EOF'" \
+            "PR_REVIEW_BOT_AGENT_EOF" \
+            ".opencode/agent/pr-review-bot.md" \
+            "$RUNNER_TEMP/embedded-pr-review-bot.md"
+          extract_and_cmp \
+            "          cat > .opencode/agent/pr-review-security.md <<'PR_REVIEW_SECURITY_AGENT_EOF'" \
+            "PR_REVIEW_SECURITY_AGENT_EOF" \
+            ".opencode/agent/pr-review-security.md" \
+            "$RUNNER_TEMP/embedded-pr-review-security.md"
+          extract_and_cmp \
+            "          cat > \"\$RUNNER_TEMP/policy-audit.py\" <<'PY_POLICY_AUDIT_EOF'" \
+            "PY_POLICY_AUDIT_EOF" \
+            ".github/scripts/policy-audit.py" \
+            "$RUNNER_TEMP/embedded-policy-audit.py"
+          grep -Eq 'uses:[[:space:]]*BD7PIL/\.github/\.github/workflows/pr-review\.yml@[0-9a-f]{40}([[:space:]]|$)' \
+            templates/caller-pr-review.yml
+          echo "caller template SHA pin: ok"
 
-      - name: Onboarding script syntax check
-        run: bash -n .github/scripts/onboard-pr-review.sh
+      - name: Python syntax check (canonical scripts & embedded heredocs)
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            .github/scripts/policy-audit.py \
+            .github/scripts/test-lane-routing.py
+          python3 - <<'PY_EXTRACT_COMPILE_EOF'
+          import pathlib, py_compile, sys, tempfile, textwrap
+
+          lines = pathlib.Path(".github/workflows/pr-review.yml").read_text(encoding="utf-8").splitlines()
+          specs = [
+              ("PY_GATE_PRIOR_EOF", 10, 10),
+              ("PY_GATE_CAP_EOF", 10, 10),
+              ("PY_POLICY_AUDIT_EOF", 10, 10),
+              ("PY_PREFETCH_SPLIT_EOF", 10, 10),
+              ("PY_PREFETCH_POLICY_PREV_EOF", 10, 10),
+              ("PY_POSTCOMMENTS_EOF", 10, 10),
+          ]
+          with tempfile.TemporaryDirectory() as td:
+              for delim, yaml_block_indent, delim_indent in specs:
+                  yaml_prefix = " " * yaml_block_indent
+                  delim_line = " " * delim_indent + delim
+                  extracted = []
+                  in_block = False
+                  found_end = False
+                  for line in lines:
+                      if not in_block:
+                          if line.startswith(yaml_prefix) and f"<<'{delim}'" in line:
+                              in_block = True
+                      else:
+                          if line == delim_line:
+                              found_end = True
+                              break
+                          extracted.append(line[yaml_block_indent:] if line.startswith(yaml_prefix) else line)
+                  if not found_end or not extracted:
+                      sys.exit(f"failed to extract heredoc {delim} (block_indent={yaml_block_indent}, delim_indent={delim_indent})")
+                  code = textwrap.dedent("\n".join(extracted) + "\n")
+                  out_path = pathlib.Path(td) / f"{delim}.py"
+                  out_path.write_text(code, encoding="utf-8")
+                  py_compile.compile(str(out_path), doraise=True)
+                  print(f"py_compile ok: {delim} (delim_indent={delim_indent}, {len(extracted)} lines)")
+          PY_EXTRACT_COMPILE_EOF
+
+      - name: Onboarding script syntax & shellcheck
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null 2>&1
+          bash -n .github/scripts/onboard-pr-review.sh
+          shellcheck .github/scripts/onboard-pr-review.sh
+
+      - name: Offline lane-routing test suite (T1-T18)
+        run: python3 .github/scripts/test-lane-routing.py
 
       - name: Review guides sanity (EN + zh-CN present)
         run: |
