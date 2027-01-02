@@ -56,12 +56,62 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" --version | head -n 1
 
-      - name: actionlint on all workflows (with shellcheck)
+      - name: actionlint on ci.yml + caller template (with shellcheck) and pr-review.yml + per-step shellcheck
         run: |
           set -euo pipefail
           command -v shellcheck >/dev/null 2>&1 || { echo "::error::shellcheck missing on runner"; exit 1; }
           shellcheck --version | head -n 2
-          "$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml templates/*.yml
+          # Upstream actionlint 1.7.12 bug (rhysd/actionlint#702/#712/#763):
+          # actionlint writes the entire run: script to shellcheck stdin BEFORE
+          # starting shellcheck, deadlocking permanently when any run: block
+          # exceeds the OS pipe buffer (4 KiB on Windows, 64 KiB on Linux;
+          # Step 6 write_agents is ~67 KiB because it embeds all 3 canonical files).
+          # Run actionlint with -shellcheck= for full workflow/expression/type
+          # linting, then run shellcheck with actionlint's exact flags on every
+          # run: block extracted from the YAML.
+          "$RUNNER_TEMP/actionlint" -shellcheck= -color .github/workflows/*.yml templates/*.yml
+          python3 -c "import yaml" >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml >/dev/null; }
+          python3 - <<'PY_SC_STEPS_EOF'
+          import pathlib, re, subprocess, sys, yaml
+
+          sc_flags = [
+              "--norc", "-f", "json", "-x", "--shell", "bash",
+              "-e", "SC1091,SC2194,SC2050,SC2153,SC2154,SC2157,SC2043",
+              "-",
+          ]
+          wf_paths = sorted(pathlib.Path(".github/workflows").glob("*.yml"))
+          checked = 0
+          errors = 0
+          for wf in wf_paths:
+              doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+              for job_id, job in (doc.get("jobs") or {}).items():
+                  for idx, step in enumerate(job.get("steps") or [], start=1):
+                      run_script = step.get("run")
+                      if not isinstance(run_script, str):
+                          continue
+                      sid = step.get("id") or step.get("name") or f"step-{idx}"
+                      clean = re.sub(r"\$\{\{[^}]*\}\}", "PLACEHOLDER", run_script)
+                      res = subprocess.run(
+                          ["shellcheck", *sc_flags],
+                          input=clean.encode("utf-8"),
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,
+                          check=False,
+                      )
+                      checked += 1
+                      findings = []
+                      if res.stdout.strip():
+                          import json
+                          findings = json.loads(res.stdout.decode("utf-8"))
+                      for f in findings:
+                          lvl = f.get("level", "info")
+                          if lvl in ("error", "warning"):
+                              print(f"::error::{wf}:{job_id}.{sid}:L{f['line']} SC{f['code']} ({lvl}): {f['message']}")
+                              errors += 1
+          if errors:
+              sys.exit(f"shellcheck reported {errors} error/warning finding(s) across {checked} workflow run steps")
+          print(f"actionlint + shellcheck passed across {len(wf_paths)} workflow(s) and {checked} run: step(s)")
+          PY_SC_STEPS_EOF
 
       - name: zizmor 1.33.1 (zero fixable findings gate)
         run: |
