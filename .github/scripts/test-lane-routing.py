@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -1551,9 +1552,7 @@ def test_t15_cap_zero_race_and_wall_clock_deadline() -> None:
         oc_cfg = runner_temp / "opencode-config" / "opencode.json"
         summary = runner_temp / "summary.md"
         summary.write_text("", encoding="utf-8")
-        now_epoch = int(subprocess.check_output(["date", "+%s"], text=True, shell=True).strip()) if os.name != "nt" else int(
-            run_bash_script("date +%s\n", cwd=td_path, env=git_bash_env()).stdout.strip()
-        )
+        now_epoch = int(time.time())
         # 57m45s elapsed -> only 15s remaining -> lane_budget_secs = 15 < 60 -> immediate failed:timeout!
         job_start = now_epoch - (3480 - 15)
         env = git_bash_env(
